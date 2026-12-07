@@ -2,10 +2,10 @@
 import { randomInt } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
-import { request } from "node:https";
+import { Agent as HttpsAgent, request } from "node:https";
 import { BlockList, isIP } from "node:net";
 import type { Duplex } from "node:stream";
-import { checkServerIdentity } from "node:tls";
+import { checkServerIdentity, connect as tlsConnect } from "node:tls";
 import { deflateSync, crc32 } from "node:zlib";
 
 const ENV = "F2_ALLOWED_AI_BASE_URLS";
@@ -300,20 +300,31 @@ function requestJson(deps: Dependencies, baseUrl: unknown, key: unknown, method:
       if (controller.signal.aborted) fail("timed_out");
       const tunnel = proxy ? await connectViaProxy(proxy, endpoint, family, controller.signal) : null;
       if (controller.signal.aborted) { tunnel?.destroy(); fail("timed_out"); }
+      const proxyAgent = tunnel ? (() => {
+        const a = new HttpsAgent({ keepAlive: false });
+        a.createConnection = () => tlsConnect({
+          socket: tunnel,
+          servername: family === 0 ? endpoint.host : undefined,
+          rejectUnauthorized: true,
+          checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
+        });
+        return a;
+      })() : null;
       return await new Promise<unknown>((resolve,reject) => {
         const req = deps.request({
           protocol: "https:",
           ...(pinned ? {
             // By dialing the validated address directly there is no second DNS lookup.
             hostname: pinned.address, port:endpoint.port, family: pinned.family,
+            servername: family === 0 ? endpoint.host : undefined,
+            checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
+            rejectUnauthorized:true,
+            agent:false,
           } : {
             hostname: endpoint.host, port: endpoint.port,
-            createConnection: () => tunnel!,
+            agent: proxyAgent!,
           }),
-          servername: family === 0 ? endpoint.host : undefined,
-          checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
-          rejectUnauthorized:true,
-          path: endpoint.prefix + suffix, method, headers, agent:false,
+          path: endpoint.prefix + suffix, method, headers,
           signal:controller.signal, maxHeaderSize:16_384,
         }, res => {
           devLog(`upstream HTTP ${res.statusCode}`);
