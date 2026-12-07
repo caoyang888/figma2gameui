@@ -176,3 +176,44 @@ test("analyze marshals Uint8Array image and context under requested model and li
   await assert.rejects(()=>m.provider.analyze(BASE,KEY,MODEL,assets,{n:Infinity}),code("invalid_input"));
   assert.equal(m.calls.length,1);
 });
+
+test("HTTPS_PROXY is ignored unless F2_DEV_LOCAL=1 and uses CONNECT tunnel when enabled",async()=>{
+  const {createServer: createHttpServer} = await import("node:http");
+  const seenConnects: {url?:string; auth?:string}[] = [];
+  const proxy = createHttpServer();
+  proxy.on("connect", (req, clientSocket) => {
+    seenConnects.push({url:req.url, auth:req.headers["proxy-authorization"]});
+    clientSocket.write("HTTP/1.1 502 Bad Gateway\r\n\r\n");
+    clientSocket.destroy();
+  });
+  await new Promise<void>(r => proxy.listen(0, "127.0.0.1", r));
+  const addr = proxy.address() as {port:number};
+  const prevDev = process.env.F2_DEV_LOCAL;
+  const prevProxy = process.env.HTTPS_PROXY;
+  try {
+    process.env.HTTPS_PROXY = `http://u:p@127.0.0.1:${addr.port}`;
+    delete process.env.F2_DEV_LOCAL;
+    let resolved = 0;
+    const direct = fixture(() => ok({data:[{id:"x"}]}), {
+      resolve: async () => { resolved++; return [{address:"93.184.216.34",family:4}]; },
+    });
+    assert.deepEqual(await direct.provider.listModels(BASE, KEY), ["x"]);
+    assert.equal(resolved, 1);
+    assert.equal(seenConnects.length, 0);
+
+    process.env.F2_DEV_LOCAL = "1";
+    let resolvedWithProxy = 0;
+    const proxied = fixture(() => ok({data:[]}), {
+      resolve: async () => { resolvedWithProxy++; return [{address:"93.184.216.34",family:4}]; },
+    });
+    await assert.rejects(() => proxied.provider.listModels(BASE, KEY), code("connection_failed"));
+    assert.equal(resolvedWithProxy, 0);
+    assert.equal(seenConnects.length, 1);
+    assert.equal(seenConnects[0].url, "vision.example.com:443");
+    assert.equal(seenConnects[0].auth, "Basic dTpw");
+  } finally {
+    if (prevDev === undefined) delete process.env.F2_DEV_LOCAL; else process.env.F2_DEV_LOCAL = prevDev;
+    if (prevProxy === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = prevProxy;
+    await new Promise<void>(r => proxy.close(() => r()));
+  }
+});

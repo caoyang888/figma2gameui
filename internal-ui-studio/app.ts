@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -273,14 +273,38 @@ export function createStudio(path: string, env: NodeJS.ProcessEnv = process.env,
   return {server,host,port};
 }
 
+function maskProxyUrl(raw: string | undefined): string {
+  const v = (raw ?? '').trim();
+  if (!v) return '';
+  try {
+    const u = new URL(v);
+    if (u.username || u.password) { u.username = '***'; u.password = '***'; }
+    return u.toString();
+  } catch { return '***'; }
+}
+
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   try {
+    const envPath = new URL('./.env', import.meta.url);
+    if (existsSync(envPath)) process.loadEnvFile(envPath);
     const { server, host, port } = createStudio(process.env.F2_DATA_DIR ?? './studio-data');
     server.on('error', (e: NodeJS.ErrnoException) => {
       console.error('服务无法启动：' + (e.code ?? 'UNKNOWN')); process.exitCode = 1;
     });
     server.listen(port,host,() => {
-      const actual = server.address(); console.log('UI Studio listening on ' + host + ':' + (typeof actual === 'object' ? actual?.port : port));
+      const actual = server.address();
+      const actualPort = typeof actual === 'object' ? actual?.port : port;
+      console.log('UI Studio listening on ' + host + ':' + actualPort);
+      console.log('Startup env:', {
+        F2_DEV_LOCAL: process.env.F2_DEV_LOCAL ?? '',
+        F2_ALLOWED_AI_BASE_URLS: process.env.F2_ALLOWED_AI_BASE_URLS ?? '',
+        HTTPS_PROXY: maskProxyUrl(process.env.HTTPS_PROXY || process.env.https_proxy),
+        F2_HOST: host,
+        F2_PORT: actualPort,
+        F2_DATA_DIR: process.env.F2_DATA_DIR ?? './studio-data',
+        F2_SITE_ORIGIN: process.env.F2_SITE_ORIGIN ?? '',
+        F2_WORKSPACE_PASSWORD: process.env.F2_WORKSPACE_PASSWORD ? '***' : '',
+      });
     });
     for (const s of ['SIGINT','SIGTERM'] as const) process.once(s, () => {server.close();});
   } catch (e) {

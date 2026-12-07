@@ -1,9 +1,11 @@
 /** OpenAI-compatible vision transport. Never logs upstream text, URLs, or secrets. */
 import { randomInt } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { request as httpRequest } from "node:http";
 import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
-import { checkServerIdentity } from "node:tls";
+import type { Duplex } from "node:stream";
+import { checkServerIdentity, connect as tlsConnect } from "node:tls";
 import { deflateSync, crc32 } from "node:zlib";
 
 const ENV = "F2_ALLOWED_AI_BASE_URLS";
@@ -206,6 +208,63 @@ function bufferedResponse(res: import("node:http").IncomingMessage): Promise<unk
     return decodeStrictJson(payload);
   })();
 }
+function devProxyUrl(): URL | null {
+  if (process.env.F2_DEV_LOCAL !== "1") return null;
+  const raw = (process.env.HTTPS_PROXY || process.env.https_proxy || "").trim();
+  if (!raw) return null;
+  let parsed: URL;
+  try { parsed = new URL(raw); } catch { return fail("connection_failed"); }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) return fail("connection_failed");
+  return parsed;
+}
+function connectViaProxy(proxy: URL, endpoint: Endpoint, family: number, signal: AbortSignal): Promise<Duplex> {
+  const targetHost = family === 6 ? `[${endpoint.host}]` : endpoint.host;
+  const connectTarget = `${targetHost}:${endpoint.port}`;
+  const proxyPort = proxy.port ? Number(proxy.port) : (proxy.protocol === "https:" ? 443 : 80);
+  const headers: Record<string, string> = { Host: connectTarget };
+  if (proxy.username || proxy.password) {
+    const creds = `${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`;
+    headers["Proxy-Authorization"] = `Basic ${Buffer.from(creds).toString("base64")}`;
+  }
+  const dial = proxy.protocol === "https:" ? request : httpRequest;
+  return new Promise<Duplex>((resolve, reject) => {
+    const req = dial({
+      protocol: proxy.protocol,
+      hostname: proxy.hostname,
+      port: proxyPort,
+      method: "CONNECT",
+      path: connectTarget,
+      headers,
+      agent: false,
+      signal,
+    });
+    req.once("connect", (res, socket) => {
+      if (res.statusCode !== 200) {
+        socket.destroy();
+        reject(new ProviderError("connection_failed"));
+        return;
+      }
+      const tlsSocket = tlsConnect({
+        socket,
+        servername: family === 0 ? endpoint.host : undefined,
+        rejectUnauthorized: true,
+        checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
+      });
+      const onAbort = () => tlsSocket.destroy();
+      if (signal.aborted) { tlsSocket.destroy(); reject(new ProviderError("timed_out")); return; }
+      signal.addEventListener("abort", onAbort, { once: true });
+      tlsSocket.once("close", () => signal.removeEventListener("abort", onAbort));
+      tlsSocket.once("secureConnect", () => resolve(tlsSocket));
+      tlsSocket.once("error", err => { tlsSocket.destroy(); reject(err); });
+    });
+    req.once("response", res => {
+      res.destroy();
+      reject(new ProviderError("connection_failed"));
+    });
+    req.once("error", reject);
+    req.end();
+  });
+}
 function requestJson(deps: Dependencies, baseUrl: unknown, key: unknown, method: "GET"|"POST", suffix: "/models"|"/chat/completions", payload?: Dict): Promise<unknown> {
   const endpoint = approved(baseUrl);
   if (!validKey(key)) return fail("invalid_key");
@@ -226,20 +285,29 @@ function requestJson(deps: Dependencies, baseUrl: unknown, key: unknown, method:
   });
   const run = (async () => {
     try {
+      const proxy = devProxyUrl();
       const family = isIP(endpoint.host);
-      const pinned = publicAddress(family === 0 ? await deps.resolve(endpoint.host) : [{address:endpoint.host,family}]);
+      const pinned = proxy ? null : publicAddress(family === 0 ? await deps.resolve(endpoint.host) : [{address:endpoint.host,family}]);
       if (controller.signal.aborted) fail("timed_out");
+      const tunnel = proxy ? await connectViaProxy(proxy, endpoint, family, controller.signal) : null;
+      if (controller.signal.aborted) { tunnel?.destroy(); fail("timed_out"); }
       return await new Promise<unknown>((resolve,reject) => {
         const req = deps.request({
           protocol: "https:",
-          // By dialing the validated address directly there is no second DNS lookup.
-          hostname: pinned.address, port:endpoint.port, family: pinned.family,
-          servername: family === 0 ? endpoint.host : undefined,
-          checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
-          path: endpoint.prefix + suffix, method, headers, agent:false, rejectUnauthorized:true,
+          ...(pinned ? {
+            // By dialing the validated address directly there is no second DNS lookup.
+            hostname: pinned.address, port:endpoint.port, family: pinned.family,
+            servername: family === 0 ? endpoint.host : undefined,
+            checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
+            rejectUnauthorized:true,
+          } : {
+            hostname: endpoint.host, port: endpoint.port,
+            createConnection: () => tunnel!,
+          }),
+          path: endpoint.prefix + suffix, method, headers, agent:false,
           signal:controller.signal, maxHeaderSize:16_384,
         }, res => { Promise.resolve().then(() => bufferedResponse(res)).then(resolve,reject); });
-        req.once("error",reject);
+        req.once("error", err => { tunnel?.destroy(); reject(err); });
         req.end(data);
       });
     } catch (cause) {
