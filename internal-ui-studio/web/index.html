@@ -36,7 +36,17 @@
       <label for="api-key">API Key</label><input id="api-key" name="apiKey" type="password" placeholder="已有连接可留空复用；新地址请填写" autocomplete="new-password" spellcheck="false">
       <small class="muted">只在验证请求中提交。本页不会回显或持久保存在浏览器中。</small>
       <button id="load-models" class="secondary" type="button">获取模型列表</button>
-      <label for="model-id">默认模型</label><input id="model-id" name="model" list="model-options" required maxlength="200" placeholder="从列表选，或手动填写模型 ID" spellcheck="false"><datalist id="model-options"></datalist>
+      <label for="model-id">默认模型</label>
+      <div class="model-combo" id="model-combo">
+        <div class="model-input-wrap">
+          <input id="model-id" name="model" required maxlength="200" placeholder="从列表选，或手动填写模型 ID" spellcheck="false" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="model-dropdown">
+          <span class="model-count muted small" id="model-count" hidden></span>
+          <button id="model-toggle" class="model-toggle" type="button" aria-label="展开模型列表" aria-expanded="false">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
+        <div id="model-dropdown" class="model-dropdown" role="listbox" hidden></div>
+      </div>
       <div class="actions"><button id="save-model" type="submit" class="primary">验证并设为默认</button></div>
       <p id="settings-error" class="inline-error" role="alert" hidden></p>
     </form>

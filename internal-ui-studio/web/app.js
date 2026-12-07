@@ -585,9 +585,10 @@ function renderReview() {
 function mountSettings(rev) {
   const by = (id) => $(id);
   const form=by('settings-form'), fetchModel=by('load-models'), save=by('save-model'), model=by('model-id');
-  const address=by('base-url'), secret=by('api-key'), status=by('saved-setting'), error=by('settings-error'), options=by('model-options');
+  const address=by('base-url'), secret=by('api-key'), status=by('saved-setting'), error=by('settings-error');
+  const combo=by('model-combo'), dropdown=by('model-dropdown'), toggle=by('model-toggle'), countBadge=by('model-count');
   const still=()=>state.page==='settings'&&rev===state.revision;
-  let settings=null;let inputEpoch=0;
+  let settings=null;let inputEpoch=0;let modelList=[];let activeIndex=-1;let dropdownOpen=false;
   function showSaved(value) {
     settings=value;
     if (!still()) return;
@@ -603,7 +604,63 @@ function mountSettings(rev) {
   }
   function clearError() {error.textContent='';error.hidden=true;}
   function report(e) {error.textContent=errText(e);error.hidden=false;}
-  function clearModels() {options.replaceChildren();}
+  function closeDropdown() {
+    dropdownOpen=false;activeIndex=-1;
+    dropdown.hidden=true;
+    model.setAttribute('aria-expanded','false');
+    toggle.setAttribute('aria-expanded','false');
+  }
+  function filteredModels() {
+    const q=model.value.trim().toLowerCase();
+    if (!q) return modelList;
+    return modelList.filter(id=>id.toLowerCase().includes(q));
+  }
+  function renderDropdown() {
+    const items=filteredModels();
+    dropdown.replaceChildren();
+    if (!modelList.length) {
+      dropdown.append(el('div',{class:'model-empty'},'请先点击上方「获取模型列表」，或直接手动输入模型 ID'));
+      return;
+    }
+    const head=el('div',{class:'model-dropdown-head'},
+      el('span',{},items.length===modelList.length ? '共 '+modelList.length+' 个模型' : '匹配 '+items.length+' / '+modelList.length),
+      el('span',{},'↑↓ 选择 · Enter 确认'));
+    dropdown.append(head);
+    if (!items.length) {
+      dropdown.append(el('div',{class:'model-empty'},'没有匹配的模型，可直接按当前输入进行验证'));
+      return;
+    }
+    if (activeIndex>=items.length) activeIndex=items.length-1;
+    items.forEach((id,idx)=>{
+      const isSelected=model.value.trim()===id;
+      const cls='model-option'+(isSelected?' selected':'')+(idx===activeIndex?' active':'');
+      const btn=el('button',{type:'button',class:cls,role:'option','aria-selected':isSelected?'true':'false'},
+        el('span',{},id),
+        isSelected ? el('span',{class:'model-option-check'},'✓') : '');
+      btn.addEventListener('mousedown',e=>{
+        e.preventDefault();
+        model.value=id;
+        closeDropdown();
+        model.focus();
+      });
+      dropdown.append(btn);
+    });
+    const activeBtn=dropdown.querySelector('.model-option.active');
+    if (activeBtn) activeBtn.scrollIntoView({block:'nearest'});
+  }
+  function openDropdown() {
+    dropdownOpen=true;
+    model.setAttribute('aria-expanded','true');
+    toggle.setAttribute('aria-expanded','true');
+    renderDropdown();
+    dropdown.hidden=false;
+  }
+  function clearModels() {
+    modelList=[];activeIndex=-1;
+    countBadge.hidden=true;countBadge.textContent='';
+    closeDropdown();
+    dropdown.replaceChildren();
+  }
   function args() {
     const baseUrl=address.value.trim(),apiKey=secret.value.trim();
     if (!baseUrl || !address.checkValidity()) throw new Error('请输入有效的服务地址。');
@@ -613,6 +670,22 @@ function mountSettings(rev) {
     return {baseUrl,apiKey};
   }
   [address,secret].forEach(i=>i.addEventListener('input',()=>{++inputEpoch;clearModels();}));
+  model.addEventListener('focus',()=>{if(modelList.length) openDropdown();});
+  model.addEventListener('input',()=>{activeIndex=-1;if(modelList.length) openDropdown();});
+  model.addEventListener('keydown',e=>{
+    if (!dropdownOpen) {
+      if (e.key==='ArrowDown' && modelList.length) {e.preventDefault();openDropdown();}
+      return;
+    }
+    const items=filteredModels();
+    if (e.key==='Escape') {e.preventDefault();closeDropdown();return;}
+    if (!items.length) return;
+    if (e.key==='ArrowDown') {e.preventDefault();activeIndex=(activeIndex+1)%items.length;renderDropdown();}
+    else if (e.key==='ArrowUp') {e.preventDefault();activeIndex=(activeIndex<=0?items.length-1:activeIndex-1);renderDropdown();}
+    else if (e.key==='Enter' && activeIndex>=0) {e.preventDefault();model.value=items[activeIndex];closeDropdown();}
+  });
+  toggle.addEventListener('click',()=>{if(dropdownOpen) closeDropdown();else {openDropdown();model.focus();}});
+  document.addEventListener('click',e=>{if(still() && dropdownOpen && !combo.contains(e.target)) closeDropdown();});
   request('/api/settings').then(showSaved).catch(e=>{if(still()){status.textContent='暂时无法读取已保存设置。';report(e);}});
   fetchModel.addEventListener('click',asyncClick(fetchModel,async()=>{
     clearError();clearModels();
@@ -624,9 +697,12 @@ function mountSettings(rev) {
         .filter(x=>typeof x==='string' && x.trim() && (!cfg.apiKey || !x.includes(cfg.apiKey)));
       const unique=[...new Set(ids)];
       if (!unique.length) throw new Error('服务没有返回模型，可手动输入模型 ID 再验证。');
-      options.replaceChildren(...unique.map(x=>el('option',{value:x})));
+      modelList=unique;
+      countBadge.textContent=unique.length+' 个';countBadge.hidden=false;
       if (unique.includes(settings?.model)) model.value=settings.model;
-      model.disabled=false;save.disabled=false;notice('获取到 '+unique.length+' 个模型。');
+      model.disabled=false;save.disabled=false;
+      openDropdown();
+      notice('获取到 '+unique.length+' 个模型。');
     } catch (e) {if(still()) report(e);}
   }));
   form.addEventListener('submit',asyncClick(save,async()=>{

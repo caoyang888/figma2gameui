@@ -11,3 +11,19 @@
 .task-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:flex-end;padding:12px 0;border-bottom:1px solid var(--line)}
 .task-row>div{flex:1;min-width:140px}
 .task-row:last-child{border-bottom:0}
+.model-combo{position:relative}
+.model-input-wrap{position:relative;display:flex;align-items:center}
+.model-input-wrap input{padding-right:5.6rem}
+.model-count{position:absolute;right:2.4rem;pointer-events:none;font-size:.75rem;background:#181c26;padding:.12rem .42rem;border-radius:999px;border:1px solid var(--line)}
+.model-toggle{position:absolute;right:.35rem;top:50%;transform:translateY(-50%);width:30px;height:30px;border:0;border-radius:6px;background:transparent;color:var(--muted);display:inline-flex;align-items:center;justify-content:center;transition:background .15s,color .15s,transform .15s}
+.model-toggle:hover{background:var(--hover);color:var(--text)}
+.model-toggle[aria-expanded="true"] svg{transform:rotate(180deg)}
+.model-toggle svg{transition:transform .15s}
+.model-dropdown{position:absolute;left:0;right:0;top:calc(100% + 6px);z-index:30;background:#141822;border:1px solid var(--line);border-radius:10px;box-shadow:0 16px 40px #000a;max-height:260px;overflow:auto;padding:.35rem}
+.model-dropdown-head{padding:.3rem .55rem .4rem;font-size:.76rem;color:var(--muted);border-bottom:1px solid var(--line);margin-bottom:.3rem;display:flex;justify-content:space-between;gap:.5rem}
+.model-option{width:100%;text-align:left;border:0;border-radius:7px;background:transparent;color:var(--text);padding:.48rem .65rem;font-size:.88rem;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;display:flex;align-items:center;justify-content:space-between;gap:.6rem;cursor:pointer;transition:background .12s,color .12s}
+.model-option:hover,.model-option.active{background:var(--hover);color:var(--accent)}
+.model-option.selected{background:#23283d;color:var(--ok)}
+.model-option-check{font-size:.8rem;flex-shrink:0}
+.model-empty{padding:.7rem .65rem;font-size:.84rem;color:var(--muted);text-align:center}
+
