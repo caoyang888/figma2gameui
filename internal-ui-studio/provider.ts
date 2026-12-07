@@ -5,7 +5,7 @@ import { request as httpRequest } from "node:http";
 import { request } from "node:https";
 import { BlockList, isIP } from "node:net";
 import type { Duplex } from "node:stream";
-import { checkServerIdentity, connect as tlsConnect } from "node:tls";
+import { checkServerIdentity } from "node:tls";
 import { deflateSync, crc32 } from "node:zlib";
 
 const ENV = "F2_ALLOWED_AI_BASE_URLS";
@@ -244,18 +244,11 @@ function connectViaProxy(proxy: URL, endpoint: Endpoint, family: number, signal:
         reject(new ProviderError("connection_failed"));
         return;
       }
-      const tlsSocket = tlsConnect({
-        socket,
-        servername: family === 0 ? endpoint.host : undefined,
-        rejectUnauthorized: true,
-        checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
-      });
-      const onAbort = () => tlsSocket.destroy();
-      if (signal.aborted) { tlsSocket.destroy(); reject(new ProviderError("timed_out")); return; }
+      if (signal.aborted) { socket.destroy(); reject(new ProviderError("timed_out")); return; }
+      const onAbort = () => socket.destroy();
       signal.addEventListener("abort", onAbort, { once: true });
-      tlsSocket.once("close", () => signal.removeEventListener("abort", onAbort));
-      tlsSocket.once("secureConnect", () => resolve(tlsSocket));
-      tlsSocket.once("error", err => { tlsSocket.destroy(); reject(err); });
+      socket.once("close", () => signal.removeEventListener("abort", onAbort));
+      resolve(socket);
     });
     req.once("response", res => {
       res.destroy();
@@ -297,13 +290,13 @@ function requestJson(deps: Dependencies, baseUrl: unknown, key: unknown, method:
           ...(pinned ? {
             // By dialing the validated address directly there is no second DNS lookup.
             hostname: pinned.address, port:endpoint.port, family: pinned.family,
-            servername: family === 0 ? endpoint.host : undefined,
-            checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
-            rejectUnauthorized:true,
           } : {
             hostname: endpoint.host, port: endpoint.port,
             createConnection: () => tunnel!,
           }),
+          servername: family === 0 ? endpoint.host : undefined,
+          checkServerIdentity: (_name, certificate) => checkServerIdentity(endpoint.host, certificate),
+          rejectUnauthorized:true,
           path: endpoint.prefix + suffix, method, headers, agent:false,
           signal:controller.signal, maxHeaderSize:16_384,
         }, res => { Promise.resolve().then(() => bufferedResponse(res)).then(resolve,reject); });
