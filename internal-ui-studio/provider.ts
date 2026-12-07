@@ -208,13 +208,19 @@ function bufferedResponse(res: import("node:http").IncomingMessage): Promise<unk
     return decodeStrictJson(payload);
   })();
 }
+function devLog(msg: string) {
+  if (process.env.F2_DEV_LOCAL === "1") console.error(`[provider] ${msg}`);
+}
 function devProxyUrl(): URL | null {
   if (process.env.F2_DEV_LOCAL !== "1") return null;
   const raw = (process.env.HTTPS_PROXY || process.env.https_proxy || "").trim();
   if (!raw) return null;
   let parsed: URL;
-  try { parsed = new URL(raw); } catch { return fail("connection_failed"); }
-  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) return fail("connection_failed");
+  try { parsed = new URL(raw); } catch { devLog("invalid HTTPS_PROXY URL"); return fail("connection_failed"); }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
+    devLog("unsupported HTTPS_PROXY protocol or missing hostname");
+    return fail("connection_failed");
+  }
   return parsed;
 }
 function connectViaProxy(proxy: URL, endpoint: Endpoint, family: number, signal: AbortSignal): Promise<Duplex> {
@@ -227,6 +233,7 @@ function connectViaProxy(proxy: URL, endpoint: Endpoint, family: number, signal:
     headers["Proxy-Authorization"] = `Basic ${Buffer.from(creds).toString("base64")}`;
   }
   const dial = proxy.protocol === "https:" ? request : httpRequest;
+  devLog(`CONNECT ${connectTarget} via ${proxy.hostname}:${proxyPort}`);
   return new Promise<Duplex>((resolve, reject) => {
     const req = dial({
       protocol: proxy.protocol,
@@ -239,6 +246,7 @@ function connectViaProxy(proxy: URL, endpoint: Endpoint, family: number, signal:
       signal,
     });
     req.once("connect", (res, socket) => {
+      devLog(`proxy CONNECT status ${res.statusCode}`);
       if (res.statusCode !== 200) {
         socket.destroy();
         reject(new ProviderError("connection_failed"));
@@ -251,10 +259,15 @@ function connectViaProxy(proxy: URL, endpoint: Endpoint, family: number, signal:
       resolve(socket);
     });
     req.once("response", res => {
+      devLog(`proxy unexpected HTTP ${res.statusCode}`);
       res.destroy();
       reject(new ProviderError("connection_failed"));
     });
-    req.once("error", reject);
+    req.once("error", err => {
+      const code = (err as NodeJS.ErrnoException).code ?? "";
+      devLog(`proxy CONNECT error: ${code} ${err.message}`);
+      reject(err);
+    });
     req.end();
   });
 }
@@ -272,6 +285,7 @@ function requestJson(deps: Dependencies, baseUrl: unknown, key: unknown, method:
   let settleTimer: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_,reject) => {
     settleTimer = setTimeout(() => {
+      devLog(`timed out after ${deps.deadlineMs}ms (${method} ${endpoint.canonical}${suffix})`);
       controller.abort();
       reject(new ProviderError("timed_out"));
     }, deps.deadlineMs);
@@ -279,8 +293,10 @@ function requestJson(deps: Dependencies, baseUrl: unknown, key: unknown, method:
   const run = (async () => {
     try {
       const proxy = devProxyUrl();
+      devLog(`${method} ${endpoint.canonical}${suffix} (${proxy ? `proxy ${proxy.hostname}:${proxy.port || (proxy.protocol === "https:" ? 443 : 80)}` : "direct"})`);
       const family = isIP(endpoint.host);
       const pinned = proxy ? null : publicAddress(family === 0 ? await deps.resolve(endpoint.host) : [{address:endpoint.host,family}]);
+      if (pinned) devLog(`DNS ${endpoint.host} -> ${pinned.address}`);
       if (controller.signal.aborted) fail("timed_out");
       const tunnel = proxy ? await connectViaProxy(proxy, endpoint, family, controller.signal) : null;
       if (controller.signal.aborted) { tunnel?.destroy(); fail("timed_out"); }
@@ -299,12 +315,22 @@ function requestJson(deps: Dependencies, baseUrl: unknown, key: unknown, method:
           rejectUnauthorized:true,
           path: endpoint.prefix + suffix, method, headers, agent:false,
           signal:controller.signal, maxHeaderSize:16_384,
-        }, res => { Promise.resolve().then(() => bufferedResponse(res)).then(resolve,reject); });
-        req.once("error", err => { tunnel?.destroy(); reject(err); });
+        }, res => {
+          devLog(`upstream HTTP ${res.statusCode}`);
+          Promise.resolve().then(() => bufferedResponse(res)).then(resolve,reject);
+        });
+        req.once("socket", s => s.once("secureConnect", () => devLog("TLS handshake complete")));
+        req.once("error", err => {
+          const code = (err as NodeJS.ErrnoException).code ?? "";
+          devLog(`HTTPS request error: ${code} ${err.message}`);
+          tunnel?.destroy();
+          reject(err);
+        });
         req.end(data);
       });
     } catch (cause) {
       // The upstream Error and URL/key are never attached as a cause.
+      devLog(`failed: ${cause instanceof ProviderError ? cause.code : (cause instanceof Error ? cause.message : String(cause))}`);
       if (controller.signal.aborted) return fail("timed_out");
       if (cause instanceof ProviderError) throw cause;
       return fail("connection_failed");
