@@ -184,10 +184,30 @@ function publicAddress(items: Address[]) {
   if (items.some(({address,family}) => family !== isIP(address) || !publicIp(address))) return fail("endpoint_not_allowed");
   return items.find(x => x.family === 4) ?? items[0];
 }
+async function logDevErrorBody(res: import("node:http").IncomingMessage) {
+  if (process.env.F2_DEV_LOCAL !== "1") return;
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of res) {
+      const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      const take = Math.min(b.length, 2048 - total);
+      if (take > 0) { chunks.push(b.subarray(0, take)); total += take; }
+      if (total >= 2048) break;
+    }
+    const text = Buffer.concat(chunks, total).toString("utf8").replace(/\s+/g, " ").trim();
+    if (text) devLog(`upstream error body (${res.statusCode}): ${text}`);
+  } catch { /* ignore */ }
+}
 function bufferedResponse(res: import("node:http").IncomingMessage): Promise<unknown> {
-  const drop = (code: ProviderErrorCode) => { res.destroy(); fail(code); };
-  if (res.statusCode === 401 || res.statusCode === 403) return drop("authentication_failed");
-  if (res.statusCode !== 200) return drop("upstream_rejected");
+  const drop = (code: ProviderErrorCode): never => { res.destroy(); fail(code); };
+  if (res.statusCode === 401 || res.statusCode === 403 || res.statusCode !== 200) {
+    const code: ProviderErrorCode = (res.statusCode === 401 || res.statusCode === 403) ? "authentication_failed" : "upstream_rejected";
+    if (process.env.F2_DEV_LOCAL === "1") {
+      return logDevErrorBody(res).then(() => drop(code));
+    }
+    return drop(code);
+  }
   const enc = res.headers["content-encoding"], len = res.headers["content-length"], tr = res.headers["transfer-encoding"];
   if (enc !== undefined && enc !== "" && enc.trim().toLowerCase() !== "identity") return drop("invalid_response");
   if (tr !== undefined && (tr.trim().toLowerCase() !== "chunked" || len !== undefined)) return drop("invalid_response");
